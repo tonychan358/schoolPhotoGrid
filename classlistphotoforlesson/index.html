@@ -1,0 +1,1097 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>課堂／科組學生相片格仔表自動化系統 (Class List Photo for Lessons)</title>
+    <!-- Tailwind CSS for UI styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- SheetJS for Excel parsing -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    
+    <style>
+        /* ====== 核心 A4 排版引擎 ====== */
+        :root {
+            --a4-width: 210mm;
+            --a4-height: 297mm;
+        }
+
+        body {
+            background-color: #f3f4f6;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, 'Noto Sans TC', sans-serif;
+            margin: 0;
+            padding: 0;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+        }
+
+        /* 虛擬 A4 紙張 (每頁固定 20 位學生，4x5 網格) */
+        .a4-page {
+            width: var(--a4-width);
+            height: var(--a4-height);
+            background: white;
+            margin: 20px auto;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.15);
+            padding: 12mm 10mm;
+            box-sizing: border-box;
+            position: relative;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            page-break-after: always;
+            break-after: page;
+        }
+
+        .a4-page:last-child {
+            page-break-after: auto;
+            break-after: auto;
+        }
+
+        /* 頁首安全標章 */
+        .bento-security-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 14px;
+            border-radius: 999px;
+            background: linear-gradient(135deg, #ecfdf5, #d1fae5);
+            border: 1px solid #6ee7b7;
+            color: #047857;
+            font-size: 12px;
+            font-weight: 600;
+            line-height: 1.35;
+        }
+
+        .bento-security-badge svg {
+            flex: 0 0 auto;
+            width: 18px;
+            height: 18px;
+        }
+
+        /* 頁首（緊湊橫排） */
+        .page-header {
+            flex: 0 0 auto;
+            display: flex;
+            align-items: center;
+            gap: 3mm;
+            text-align: left;
+            color: #1e3a8a;
+            border-bottom: 2px solid #94a3b8;
+            padding-bottom: 3mm;
+            margin-bottom: 4mm;
+        }
+
+        .school-logo {
+            flex: 0 0 auto;
+            height: 15mm;
+            width: auto;
+            object-fit: contain;
+        }
+
+        .hdr-mid {
+            flex: 1 1 auto;
+            text-align: center;
+        }
+
+        .school-name {
+            font-size: 16pt;
+            font-weight: bold;
+            letter-spacing: 0.5px;
+            line-height: 1.15;
+            color: #1e3a8a;
+        }
+
+        .school-year {
+            font-size: 11pt;
+            font-weight: 600;
+            color: #475569;
+            letter-spacing: 1px;
+            margin-top: 0.5mm;
+        }
+
+        .sheet-title-box {
+            flex: 0 0 auto;
+            text-align: right;
+            line-height: 1.25;
+            white-space: nowrap;
+        }
+
+        .subject-badge-title {
+            font-size: 11pt;
+            font-weight: bold;
+            color: #0369a1;
+        }
+
+        .group-name-title {
+            font-size: 14pt;
+            font-weight: 900;
+            color: #1e3a8a;
+            letter-spacing: 0.5px;
+        }
+
+        .page-info-title {
+            font-size: 9.5pt;
+            font-weight: 600;
+            color: #64748b;
+        }
+
+        /* 格仔表網格：嚴格固定 4 欄 5 列 */
+        .student-grid {
+            flex: 1 1 auto;
+            min-height: 0;
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            grid-template-rows: repeat(5, minmax(0, 1fr));
+            gap: 4mm 4mm;
+        }
+
+        /* 學生卡片 */
+        .student-card {
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            padding: 2mm;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: flex-end;
+            background-color: #ffffff;
+            min-height: 0;
+            overflow: hidden;
+            position: relative;
+        }
+
+        .student-card.empty-slot {
+            border: 1px dashed #cbd5e1;
+            background-color: transparent;
+        }
+
+        /* 照片區域 */
+        .photo-area {
+            flex: 1 1 auto;
+            min-height: 0;
+            position: relative;
+            width: 100%;
+            margin-bottom: 1.5mm;
+            overflow: hidden;
+        }
+
+        .photo-area img {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            border-radius: 4px;
+        }
+
+        /* 文字資訊區域 (課堂分組版重點突出原班學號) */
+        .text-area {
+            flex: 0 0 auto;
+            text-align: center;
+            width: 100%;
+            line-height: 1.2;
+        }
+
+        .st-class-origin {
+            display: inline-block;
+            background-color: #dbeafe;
+            color: #1d4ed8;
+            font-size: 10pt;
+            font-weight: 800;
+            padding: 1px 6px;
+            border-radius: 4px;
+            letter-spacing: 0.5px;
+        }
+
+        .st-cn {
+            font-size: 13pt;
+            font-weight: bold;
+            margin-top: 2px;
+            color: #0f172a;
+        }
+
+        .st-en {
+            font-size: 8.5pt;
+            color: #64748b;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            margin-top: 1px;
+        }
+
+        /* ====== 列印專用設定 ====== */
+        @media print {
+            .no-print { display: none !important; }
+            
+            @page {
+                size: A4 portrait;
+                margin: 0;
+            }
+
+            html, body {
+                background: white !important;
+                margin: 0 !important;
+                padding: 0 !important;
+            }
+
+            #preview-wrap {
+                margin: 0 !important;
+                padding: 0 !important;
+                max-width: none !important;
+                width: auto !important;
+            }
+
+            #print-container {
+                margin: 0 !important;
+                padding: 0 !important;
+            }
+
+            .a4-page {
+                margin: 0 !important;
+                box-shadow: none !important;
+                border: none !important;
+                width: 210mm !important;
+                height: 297mm !important;
+            }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 頂部控制面板 -->
+    <div class="no-print bg-white shadow-md p-6 sticky top-0 z-50">
+        <div class="max-w-6xl mx-auto">
+            <!-- 頂部標題與安全標章 -->
+            <div class="flex items-center justify-between mb-4 flex-wrap gap-4">
+                <div class="flex items-center gap-3">
+                    <span class="bg-indigo-600 text-white p-2 rounded-lg">
+                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
+                        </svg>
+                    </span>
+                    <div>
+                        <h1 class="text-2xl font-bold text-gray-800">課堂／科組學生相片格仔表系統</h1>
+                        <p class="text-xs text-indigo-600 font-medium">支援 Excel J 欄起科目分組解析（按科組出相片名冊）</p>
+                    </div>
+                </div>
+
+                <div class="bento-security-badge">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                        <path d="m9 12 2 2 4-4"></path>
+                    </svg>
+                    <span>符合資訊素養及網絡安全規範，處理過程純本地沙盒進行。</span>
+                </div>
+            </div>
+            
+            <!-- 三大設定區塊 -->
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                <!-- 步驟 1: 上傳 Excel -->
+                <div class="border rounded-lg p-4 bg-blue-50 flex flex-col justify-between">
+                    <div>
+                        <h3 class="font-bold text-blue-800 mb-2">1. 載入全校學生名單 (Excel)</h3>
+                        <input type="file" id="excelInput" accept=".xlsx, .xls" class="block w-full text-sm text-slate-500
+                            file:mr-4 file:py-2 file:px-4 file:rounded-md
+                            file:border-0 file:text-sm file:font-semibold
+                            file:bg-blue-600 file:text-white hover:file:bg-blue-700 cursor-pointer
+                        "/>
+                        <p class="text-xs text-blue-700 mt-2" id="excelStatus">
+                            檔案須包含 S1–S6 分頁，D–G 欄為原班基本資料，J 欄起為各科分組。
+                        </p>
+                    </div>
+                    <div id="detectedStats" class="mt-2 text-[11px] text-blue-800 font-medium hidden">
+                        <!-- 即時統計 -->
+                    </div>
+                </div>
+
+                <!-- 步驟 2: 選擇相片資料夾 -->
+                <div class="border rounded-lg p-4 bg-green-50 flex flex-col justify-between">
+                    <div>
+                        <h3 class="font-bold text-green-800 mb-2">2. 載入相片主資料夾</h3>
+                        <input type="file" id="photoInput" webkitdirectory directory multiple class="block w-full text-sm text-slate-500
+                            file:mr-4 file:py-2 file:px-4 file:rounded-md
+                            file:border-0 file:text-sm file:font-semibold
+                            file:bg-green-600 file:text-white hover:file:bg-green-700 cursor-pointer
+                        "/>
+                        <div class="flex items-center gap-2 mt-2">
+                            <label for="photoQuality" class="text-xs font-semibold text-green-800 whitespace-nowrap">相片解析度</label>
+                            <select id="photoQuality" class="flex-1 text-xs p-1 border border-green-300 rounded bg-white">
+                                <option value="280">細 — 檔案最細 (280px)</option>
+                                <option value="400" selected>標準 — 300dpi 列印 (400px)</option>
+                                <option value="600">高 — 較清晰 (600px)</option>
+                                <option value="0">原圖 — 不壓縮 (檔案極大)</option>
+                            </select>
+                        </div>
+                        <p class="text-xs text-green-600 mt-2" id="photoStatus">檔名格式支援「1A01.jpg」、「1A-01.jpg」自動匹配。</p>
+                    </div>
+                </div>
+
+                <!-- 步驟 3: 選擇科目分組與列印 -->
+                <div class="border rounded-lg p-4 bg-indigo-50 flex flex-col justify-between">
+                    <div>
+                        <h3 class="font-bold text-indigo-800 mb-2">3. 預覽與列印</h3>
+                        <div class="flex items-center gap-2 mb-2">
+                            <label for="schoolYear" class="text-xs font-semibold text-indigo-800 whitespace-nowrap">學年</label>
+                            <input type="text" id="schoolYear" value="2026-2027" placeholder="xxxx-xxxx" maxlength="11"
+                                class="flex-1 p-1 text-sm text-center border border-gray-300 rounded-md bg-white font-semibold text-amber-700" />
+                        </div>
+
+                        <!-- 狀態提示 -->
+                        <div id="selectionSummaryText" class="text-xs text-indigo-700 font-semibold mb-2">
+                            請先載入 Excel 學生名單以選擇科目與分組。
+                        </div>
+                    </div>
+
+                    <button id="printBtn" disabled onclick="window.print()" class="w-full bg-indigo-600 text-white font-bold py-2 px-4 rounded disabled:bg-gray-400 disabled:cursor-not-allowed hover:bg-indigo-700 transition">
+                        列印 / 匯出 PDF
+                    </button>
+                </div>
+            </div>
+
+            <!-- 科目與分組選擇器 (Excel 讀取後顯示) -->
+            <div id="lessonSelectorBox" class="mt-4 pt-4 border-t border-gray-200 hidden">
+                <div class="flex items-center justify-between flex-wrap gap-2 mb-3">
+                    <!-- 級別篩選標籤 -->
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                        <span class="text-xs font-bold text-gray-700 mr-1">級別：</span>
+                        <div id="gradeTabs" class="inline-flex rounded-md shadow-sm border border-gray-300 bg-white p-0.5">
+                            <!-- 動態生成 S1-S6 按鈕 -->
+                        </div>
+                    </div>
+
+                    <!-- 科目下拉選單 -->
+                    <div class="flex items-center gap-2 flex-1 min-w-[240px] max-w-md">
+                        <label for="subjectSelect" class="text-xs font-bold text-gray-700 whitespace-nowrap">科目：</label>
+                        <select id="subjectSelect" class="w-full text-xs font-semibold p-1.5 border border-indigo-300 rounded-md bg-white text-indigo-900 focus:ring-indigo-500">
+                            <!-- 動態生成科目列表 -->
+                        </select>
+                    </div>
+
+                    <!-- 快捷按鈕 -->
+                    <div class="flex items-center gap-2">
+                        <button type="button" onclick="selectAllGroupsInCurrentSubject(true)" class="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded shadow-sm">
+                            全選本科所有分組
+                        </button>
+                        <button type="button" onclick="selectAllGroupsInCurrentSubject(false)" class="px-2 py-1 bg-gray-200 hover:bg-gray-300 text-gray-700 text-xs font-semibold rounded">
+                            清空
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 分組 Checkbox 清單卡片 -->
+                <div class="bg-gray-50 border border-gray-200 rounded-lg p-3">
+                    <div class="flex items-center justify-between text-xs text-gray-600 font-bold mb-2">
+                        <span id="currentSubjectTitle">分組列表</span>
+                        <span id="groupSelectionCount" class="text-indigo-600">已選 0 個分組</span>
+                    </div>
+                    <div id="groupsCheckboxContainer" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
+                        <!-- 動態生成分組 Checkbox -->
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 預覽區域與報告面板 -->
+    <div id="preview-wrap" class="max-w-6xl mx-auto mt-6">
+
+        <!-- 缺失相片報告面板 (列印時隱藏) -->
+        <div id="missingReportPanel" class="no-print hidden mb-6 bg-red-50 border border-red-200 rounded-lg p-4 shadow-sm">
+            <h3 class="text-lg font-bold text-red-700 mb-2 flex items-center">
+                <svg class="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path>
+                </svg>
+                缺失相片報告
+            </h3>
+            <p class="text-sm text-red-600 mb-3" id="missingReportSummary"></p>
+            <div class="max-h-40 overflow-y-auto bg-white rounded border border-red-100 p-2">
+                <ul id="missingReportList" class="list-disc pl-5 text-sm text-gray-700 space-y-1">
+                    <!-- 缺失名單在此生成 -->
+                </ul>
+            </div>
+        </div>
+
+        <!-- 實體 A4 畫布將渲染於此 -->
+        <div id="print-container" class="pb-20">
+            <!-- 初始提示狀態 -->
+            <div id="empty-state" class="no-print flex flex-col items-center justify-center pt-20 text-gray-400">
+                <svg class="w-20 h-20 mb-4 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
+                </svg>
+                <p class="text-lg">載入 Excel 名單與相片後，各科目分組之 A4 相片名冊將在此生成</p>
+                <p class="text-xs text-gray-400 mt-1">每個科目分組將自動獨立分頁列印（4×5 每頁 20 人，原班學號清晰標註）</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 缺少照片的 SVG Placeholder
+        const noPhotoSvg = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="100" height="120" viewBox="0 0 100 120"><rect width="100" height="120" fill="%23f1f5f9" rx="4"/><path fill="%2394a3b8" d="M50 35a15 15 0 100 30 15 15 0 000-30zm0 35c-13.3 0-40 6.7-40 20v10h80V90c0-13.3-26.7-20-40-20z"/></svg>`;
+  
+        // 校名與內嵌校徽 (Base64)
+        const SCHOOL_NAME = '香港道教聯合會圓玄學院第三中學';
+        const SCHOOL_LOGO = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAMAAABrrFhUAAABgFBMVEWYqJ0tKR5hYWFnVAnm02XR0dH4qyb/ygzTqArqyjm8eQDtHSGOcwrvPUGsiwv72ZNHOgajxXLxXmHzfoCxsQDptkX2nqB/fwDtZQh+u35wwqGRx5X5v8AfgZ/1sCCpmmgUUF8AAAAyxvT+/v0AAAH8tBX9rQg30/4cx/7//wD9qQVSwtUwuubwtCytt20rp87+uwYWV2z/fwAJJzDOtE9yva7+xE0RRlYIFBn66OgiiKj8xwaQu4/72NgNOUfyZ2hjwcgddZH0h4j3p6jwV1iLt3H7sBYustsmlbj7sRf1lpf5x8jzdnf4t7j6rRX7sRbvR0kZY3oaa4T7sRbrBAb9shT/AADuNjjtKCr86s36rhQGGyL91478sRX6rhVvwrPsFhhFxOLasjn+1AP+mQP7rhX85LIgfZr9zGnmrSUoncL91XN6u5cLMTy4slj6rhbFtmXyySn5rhcTTmDZrTP88djOmQOwxm783aQggJ7Px1M74v9ovsKQxY9mZmbQrkYj/W/WAAAAgHRSTlP///////8GBv//A////////////wP+/wIE/v////9v//8A/v///P3//wEG/v/+/v8I/wL//v7////////+/////v/////+cf//zv////8urv///5D/LwH///9M//9QcP///v7/BY3////+///+//+u/f/P////Bf///////////68OUecAADljSURBVHja7X2JXxvHsq7sxHYSx8nJyUnOcu997yFGGu07aAHtAgktIIFAGAwIDMZgwDZeEi9J/vVXVd090zMaLSDhm3Ov55cYjAGpvq69qqtsU//LH9tnAD4D8BmAzwB8BuAzAJ8B+AzAJ3w23O6IxxMKHR6GvvF4vsGPIY8n4nZv/I8HAEgPHbr7/7v7MPSpYfh0ALgjIQ//9J5neXlrcXdx7ehoDf+HT7eWlz33+D97QhH3/zAAgPgIfox4lncXj5YcfZ6lo8XdZQ/7zk8FwicAwO2hk/es767ppDvhf7/f/1MsBn/6+Rc4DGu76+wnPO5/fwDcRMTb9d0VQaE/9iIwP5Pzevft2rPv9eZm5gMvYn6Bwsru+lvtx/9tAdhw40mGdtjJO53+FwszXiTY5bL3POxr3pmFF36nk3HCTgj54Ga14g0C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';
+
+        // 系統核心資料結構
+        let allStudents = [];            // 全體學生基本名冊
+        let subjectGroupsRegistry = {};  // Key: grade (S1-S6) -> subjects -> groups -> students list
+        let availableGrades = [];        // 讀取到的級別列表
+        let currentSelectedGrade = 'ALL';// 當前選取級別
+        let currentSelectedSubjectKey = ''; // 當前選取科目 Key
+        let selectedGroupKeys = new Set();  // 勾選要列印的分組 Unique Keys
+
+        let rawFilesMap = {};            // 原始相片檔 (Key: 1A01, Value: File Object)
+        let imageFilesMap = {};          // 壓縮後相片 (Key: 1A01, Value: JPEG Data URL)
+        const JPEG_QUALITY = 0.82;
+        const STUDENTS_PER_PAGE = 20;    // 4x5 A4 固定每頁 20 人
+
+        // DOM 元素引用
+        const excelInput = document.getElementById('excelInput');
+        const excelStatus = document.getElementById('excelStatus');
+        const detectedStats = document.getElementById('detectedStats');
+        const photoInput = document.getElementById('photoInput');
+        const photoStatus = document.getElementById('photoStatus');
+        const photoQuality = document.getElementById('photoQuality');
+        const schoolYear = document.getElementById('schoolYear');
+        const lessonSelectorBox = document.getElementById('lessonSelectorBox');
+        const gradeTabs = document.getElementById('gradeTabs');
+        const subjectSelect = document.getElementById('subjectSelect');
+        const currentSubjectTitle = document.getElementById('currentSubjectTitle');
+        const groupSelectionCount = document.getElementById('groupSelectionCount');
+        const groupsCheckboxContainer = document.getElementById('groupsCheckboxContainer');
+        const selectionSummaryText = document.getElementById('selectionSummaryText');
+        const printBtn = document.getElementById('printBtn');
+        const printContainer = document.getElementById('print-container');
+        const emptyState = document.getElementById('empty-state');
+        const missingReportPanel = document.getElementById('missingReportPanel');
+        const missingReportSummary = document.getElementById('missingReportSummary');
+        const missingReportList = document.getElementById('missingReportList');
+
+        // 1. 處理 Excel 上傳與 J 欄起科目分組自動解析
+        excelInput.addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                try {
+                    const data = new Uint8Array(event.target.result);
+                    const workbook = XLSX.read(data, {type: 'array'});
+                    
+                    allStudents = [];
+                    subjectGroupsRegistry = {};
+                    const targetSheets = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6'];
+                    let totalGroupsCount = 0;
+                    let detectedSubjectNames = new Set();
+
+                    targetSheets.forEach(sheetName => {
+                        const ws = workbook.Sheets[sheetName];
+                        if (!ws || !ws['!ref']) return;
+
+                        const range = XLSX.utils.decode_range(ws['!ref']);
+                        // 轉換為 JSON 以保留空值，header 使用 "A" 格式方便索引
+                        const json = XLSX.utils.sheet_to_json(ws, {header: "A", defval: ""});
+                        if (json.length === 0) return;
+
+                        // 判斷標題列數 (通常前 1 或 2 列為標題)
+                        let headerRows = [];
+                        let firstStudentRowIdx = -1;
+
+                        for (let r = 0; r < Math.min(json.length, 5); r++) {
+                            const row = json[r];
+                            const numVal = parseInt(String(row['E'] || '').trim(), 10);
+                            if (!isNaN(numVal) && String(row['D'] || '').trim().length > 0) {
+                                firstStudentRowIdx = r;
+                                break;
+                            } else {
+                                headerRows.push(row);
+                            }
+                        }
+
+                        if (firstStudentRowIdx === -1) return; // 該分頁無有效學生
+
+                        // 提取 Column J (index 9) 及之後的科目定義
+                        const subjectCols = [];
+                        for (let c = 9; c <= range.e.c; c++) {
+                            const colLetter = XLSX.utils.encode_col(c);
+                            
+                            // 組合多行標題 (如 Row 1: 中文, Row 2: Chi)
+                            let hParts = [];
+                            headerRows.forEach(hr => {
+                                const val = String(hr[colLetter] || '').trim();
+                                if (val && val !== '/' && !hParts.includes(val)) {
+                                    hParts.push(val);
+                                }
+                            });
+
+                            let subjectTitle = hParts.join(' ');
+                            if (!subjectTitle) {
+                                subjectTitle = `科目(${colLetter})`;
+                            }
+
+                            subjectCols.push({
+                                colLetter: colLetter,
+                                title: subjectTitle,
+                                grade: sheetName
+                            });
+                        }
+
+                        // 初始化該級別結構
+                        subjectGroupsRegistry[sheetName] = {};
+
+                        // 遍歷學生資料列
+                        for (let r = firstStudentRowIdx; r < json.length; r++) {
+                            const row = json[r];
+                            let cls = String(row['D'] || '').trim().toUpperCase();
+                            let num = parseInt(String(row['E'] || '').trim(), 10);
+                            let enName = String(row['F'] || '').trim();
+                            let cnName = String(row['G'] || '').trim();
+
+                            if (cls && !isNaN(num)) {
+                                let numPadded = num.toString().padStart(2, '0');
+                                let studentId = `${cls}${numPadded}`;
+
+                                const studentObj = {
+                                    grade: sheetName,
+                                    class: cls,
+                                    num: num,
+                                    numPadded: numPadded,
+                                    id: studentId,
+                                    en: enName,
+                                    cn: cnName
+                                };
+
+                                allStudents.push(studentObj);
+
+                                // 遍歷該生在 J 欄起各科的分組值
+                                subjectCols.forEach(sub => {
+                                    let groupVal = String(row[sub.colLetter] || '').trim();
+                                    
+                                    // 排除空值、斜線或代表無修讀之符號
+                                    if (groupVal && groupVal !== '/' && groupVal !== '-' && groupVal !== 'None' && groupVal !== 'null') {
+                                        detectedSubjectNames.add(sub.title);
+                                        
+                                        if (!subjectGroupsRegistry[sheetName][sub.title]) {
+                                            subjectGroupsRegistry[sheetName][sub.title] = {
+                                                colLetter: sub.colLetter,
+                                                groups: {}
+                                            };
+                                        }
+
+                                        if (!subjectGroupsRegistry[sheetName][sub.title].groups[groupVal]) {
+                                            subjectGroupsRegistry[sheetName][sub.title].groups[groupVal] = [];
+                                            totalGroupsCount++;
+                                        }
+
+                                        subjectGroupsRegistry[sheetName][sub.title].groups[groupVal].push(studentObj);
+                                    }
+                                });
+                            }
+                        }
+                    });
+
+                    availableGrades = Object.keys(subjectGroupsRegistry).filter(g => Object.keys(subjectGroupsRegistry[g]).length > 0).sort();
+
+                    if (availableGrades.length === 0 || allStudents.length === 0) {
+                        alert("在 S1–S6 分頁中找不到有效之學生名冊或 J 欄起之科目分組資料，請檢查 Excel 格式。");
+                        return;
+                    }
+
+                    excelStatus.innerHTML = `✅ 成功讀取 <strong>${allStudents.length}</strong> 位學生資料。`;
+                    excelStatus.className = "text-xs text-green-700 mt-2 font-bold";
+
+                    detectedStats.innerHTML = `已自動分析 <strong>${availableGrades.length}</strong> 個級別、<strong>${detectedSubjectNames.size}</strong> 個科目，共 <strong>${totalGroupsCount}</strong> 個教學分組！`;
+                    detectedStats.classList.remove('hidden');
+
+                    // 構建級別切換標籤與科目選擇器
+                    lessonSelectorBox.classList.remove('hidden');
+                    currentSelectedGrade = availableGrades[0] || 'ALL';
+                    buildGradeTabs();
+                    buildSubjectDropdown();
+                    autoSelectFirstSubjectAndGroups();
+
+                } catch (error) {
+                    console.error("Excel 解析異常：", error);
+                    alert("讀取 Excel 失敗，請確認檔案格式是否正確。");
+                }
+            };
+            reader.readAsArrayBuffer(file);
+        });
+
+        // 2. 構建級別 Tabs (S1–S6 及 全部)
+        function buildGradeTabs() {
+            gradeTabs.innerHTML = '';
+            
+            // 加入「全部級別」選項
+            const allBtn = document.createElement('button');
+            allBtn.type = 'button';
+            allBtn.className = `px-2.5 py-1 text-xs font-bold rounded ${currentSelectedGrade === 'ALL' ? 'bg-indigo-600 text-white' : 'text-gray-700 hover:bg-gray-100'}`;
+            allBtn.innerText = '全部級別';
+            allBtn.onclick = () => {
+                currentSelectedGrade = 'ALL';
+                buildGradeTabs();
+                buildSubjectDropdown();
+                autoSelectFirstSubjectAndGroups();
+            };
+            gradeTabs.appendChild(allBtn);
+
+            // 逐一加入讀取到的級別
+            availableGrades.forEach(g => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = `px-2.5 py-1 text-xs font-bold rounded ${currentSelectedGrade === g ? 'bg-indigo-600 text-white' : 'text-gray-700 hover:bg-gray-100'}`;
+                btn.innerText = g;
+                btn.onclick = () => {
+                    currentSelectedGrade = g;
+                    buildGradeTabs();
+                    buildSubjectDropdown();
+                    autoSelectFirstSubjectAndGroups();
+                };
+                gradeTabs.appendChild(btn);
+            });
+        }
+
+        // 3. 構建科目下拉選單 (依目前所選級別動態過濾)
+        function buildSubjectDropdown() {
+            subjectSelect.innerHTML = '';
+
+            const subjectMap = {}; // Key: subTitle -> { grades: Set, totalStudents: count, totalGroups: count }
+
+            const gradesToScan = currentSelectedGrade === 'ALL' ? availableGrades : [currentSelectedGrade];
+
+            gradesToScan.forEach(g => {
+                const gradeSubs = subjectGroupsRegistry[g] || {};
+                Object.keys(gradeSubs).forEach(subTitle => {
+                    if (!subjectMap[subTitle]) {
+                        subjectMap[subTitle] = {
+                            grades: new Set(),
+                            totalGroups: 0,
+                            studentIds: new Set()
+                        };
+                    }
+                    subjectMap[subTitle].grades.add(g);
+                    const groupsObj = gradeSubs[subTitle].groups;
+                    Object.keys(groupsObj).forEach(grp => {
+                        subjectMap[subTitle].totalGroups++;
+                        groupsObj[grp].forEach(st => subjectMap[subTitle].studentIds.add(st.id));
+                    });
+                });
+            });
+
+            const sortedSubjects = Object.keys(subjectMap).sort();
+
+            if (sortedSubjects.length === 0) {
+                const opt = document.createElement('option');
+                opt.value = '';
+                opt.innerText = '所選級別無科目資料';
+                subjectSelect.appendChild(opt);
+                return;
+            }
+
+            sortedSubjects.forEach((subTitle, idx) => {
+                const info = subjectMap[subTitle];
+                const gradeLabel = Array.from(info.grades).join('/');
+                const opt = document.createElement('option');
+                opt.value = subTitle;
+                opt.innerText = `[${gradeLabel}] ${subTitle} (${info.totalGroups}個分組, ${info.studentIds.size}人)`;
+                subjectSelect.appendChild(opt);
+            });
+
+            subjectSelect.onchange = () => {
+                currentSelectedSubjectKey = subjectSelect.value;
+                buildGroupsCheckboxes();
+                renderAllSelectedPages();
+            };
+
+            currentSelectedSubjectKey = sortedSubjects[0];
+        }
+
+        function autoSelectFirstSubjectAndGroups() {
+            if (subjectSelect.value) {
+                currentSelectedSubjectKey = subjectSelect.value;
+                buildGroupsCheckboxes();
+                // 預設全選本科所有分組
+                selectAllGroupsInCurrentSubject(true);
+            }
+        }
+
+        // 4. 構建當前選定科目之分組 Checkbox 清單
+        function buildGroupsCheckboxes() {
+            groupsCheckboxContainer.innerHTML = '';
+            selectedGroupKeys.clear();
+
+            if (!currentSelectedSubjectKey) {
+                currentSubjectTitle.innerText = '分組列表';
+                groupSelectionCount.innerText = '已選 0 個分組';
+                return;
+            }
+
+            currentSubjectTitle.innerText = `【${currentSelectedSubjectKey}】教學分組`;
+
+            const gradesToScan = currentSelectedGrade === 'ALL' ? availableGrades : [currentSelectedGrade];
+            let currentSubjectGroups = []; // [{ key, grade, groupName, students, sourceClasses }]
+
+            gradesToScan.forEach(g => {
+                const gradeSub = (subjectGroupsRegistry[g] || {})[currentSelectedSubjectKey];
+                if (gradeSub) {
+                    Object.keys(gradeSub.groups).forEach(grpName => {
+                        const sts = gradeSub.groups[grpName];
+                        const originClasses = [...new Set(sts.map(s => s.class))].sort();
+                        const uniqueKey = `${g}:::${currentSelectedSubjectKey}:::${grpName}`;
+
+                        currentSubjectGroups.push({
+                            key: uniqueKey,
+                            grade: g,
+                            groupName: grpName,
+                            students: sts,
+                            originClassesStr: originClasses.join(',')
+                        });
+                    });
+                }
+            });
+
+            // 依分組名稱排序
+            currentSubjectGroups.sort((a, b) => a.groupName.localeCompare(b.groupName, undefined, {numeric: true}));
+
+            currentSubjectGroups.forEach(grp => {
+                const label = document.createElement('label');
+                label.className = 'flex items-start gap-2 p-2 rounded-lg bg-white border border-gray-200 hover:border-indigo-400 hover:bg-indigo-50/50 cursor-pointer transition select-none shadow-xs';
+                
+                label.innerHTML = `
+                    <input type="checkbox" value="${grp.key}" class="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500 group-checkbox"
+                        onchange="onGroupCheckboxChanged('${grp.key}', this.checked)">
+                    <div class="min-w-0 flex-1">
+                        <div class="flex items-center justify-between gap-1">
+                            <span class="font-extrabold text-gray-900 text-xs truncate" title="${grp.groupName}">${grp.groupName}</span>
+                            <span class="text-[10px] font-bold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded-full">${grp.students.length}人</span>
+                        </div>
+                        <div class="text-[10px] text-gray-500 mt-0.5 truncate" title="原班：${grp.originClassesStr}">
+                            原班: ${grp.originClassesStr}
+                        </div>
+                    </div>
+                `;
+                groupsCheckboxContainer.appendChild(label);
+            });
+
+            updateGroupSelectionSummary();
+        }
+
+        function onGroupCheckboxChanged(groupKey, isChecked) {
+            if (isChecked) {
+                selectedGroupKeys.add(groupKey);
+            } else {
+                selectedGroupKeys.delete(groupKey);
+            }
+            updateGroupSelectionSummary();
+            renderAllSelectedPages();
+        }
+
+        function selectAllGroupsInCurrentSubject(select) {
+            document.querySelectorAll('.group-checkbox').forEach(chk => {
+                chk.checked = select;
+                if (select) {
+                    selectedGroupKeys.add(chk.value);
+                } else {
+                    selectedGroupKeys.delete(chk.value);
+                }
+            });
+            updateGroupSelectionSummary();
+            renderAllSelectedPages();
+        }
+
+        function updateGroupSelectionSummary() {
+            const count = selectedGroupKeys.size;
+            groupSelectionCount.innerText = `已選 ${count} 個分組`;
+
+            if (count === 0) {
+                selectionSummaryText.innerText = '⚠️ 請勾選至少一個教學分組以預覽與列印。';
+                selectionSummaryText.className = 'text-xs text-amber-600 font-bold mb-2';
+                printBtn.disabled = true;
+            } else {
+                // 計算總學生數
+                let totalStudents = 0;
+                let pageCount = 0;
+                selectedGroupKeys.forEach(key => {
+                    const parts = key.split(':::');
+                    const grade = parts[0];
+                    const sub = parts[1];
+                    const grp = parts[2];
+                    const sts = subjectGroupsRegistry[grade]?.[sub]?.groups?.[grp] || [];
+                    totalStudents += sts.length;
+                    pageCount += Math.ceil(sts.length / STUDENTS_PER_PAGE);
+                });
+
+                selectionSummaryText.innerHTML = `已選擇 <strong>${count}</strong> 個分組，合共 <strong>${totalStudents}</strong> 位學生 (約 <strong>${pageCount}</strong> 頁 A4)。`;
+                selectionSummaryText.className = 'text-xs text-indigo-800 font-bold mb-2';
+                printBtn.disabled = false;
+            }
+        }
+
+        // 5. 相片縮圖與壓縮處理
+        async function shrinkPhoto(file, maxPx) {
+            let bmp;
+            try {
+                bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+            } catch (err) {
+                bmp = await createImageBitmap(file);
+            }
+            const scale = Math.min(1, maxPx / Math.max(bmp.width, bmp.height));
+            const w = Math.max(1, Math.round(bmp.width * scale));
+            const h = Math.max(1, Math.round(bmp.height * scale));
+
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(bmp, 0, 0, w, h);
+            if (bmp.close) bmp.close();
+
+            return canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+        }
+
+        async function processAllPhotos() {
+            const maxPx = parseInt(photoQuality.value, 10);
+            const ids = Object.keys(rawFilesMap);
+            imageFilesMap = {};
+
+            if (ids.length === 0) return;
+
+            if (!maxPx) {
+                ids.forEach(id => { imageFilesMap[id] = URL.createObjectURL(rawFilesMap[id]); });
+                photoStatus.innerHTML = `✅ 已載入 ${ids.length} 張相片（原圖，未壓縮）。`;
+                photoStatus.className = "text-xs text-amber-600 mt-2 font-bold";
+                return;
+            }
+
+            photoQuality.disabled = true;
+            photoInput.disabled = true;
+            let bytes = 0;
+
+            for (let i = 0; i < ids.length; i++) {
+                if (i % 15 === 0) {
+                    photoStatus.innerHTML = `⏳ 壓縮相片中… ${i} / ${ids.length}`;
+                    photoStatus.className = "text-xs text-green-700 mt-2 font-bold";
+                    await new Promise(r => setTimeout(r, 0));
+                }
+                try {
+                    const dataUrl = await shrinkPhoto(rawFilesMap[ids[i]], maxPx);
+                    imageFilesMap[ids[i]] = dataUrl;
+                    bytes += dataUrl.length * 0.75;
+                } catch (err) {
+                    imageFilesMap[ids[i]] = URL.createObjectURL(rawFilesMap[ids[i]]);
+                }
+            }
+
+            photoQuality.disabled = false;
+            photoInput.disabled = false;
+
+            const avgKb = Math.round(bytes / ids.length / 1024);
+            const totalMb = (bytes / 1048576).toFixed(1);
+            photoStatus.innerHTML = `✅ 成功載入 ${ids.length} 張相片（已縮至 ${maxPx}px，平均 ${avgKb}KB，合共約 ${totalMb}MB）。`;
+            photoStatus.className = "text-xs text-green-600 mt-2 font-bold";
+        }
+
+        photoInput.addEventListener('change', async function(e) {
+            const files = e.target.files;
+            if (files.length === 0) return;
+
+            rawFilesMap = {};
+            for (let i = 0; i < files.length; i++) {
+                let file = files[i];
+                if (file.type.startsWith('image/')) {
+                    let nameWithoutExt = file.name.substring(0, file.name.lastIndexOf('.')).toUpperCase().trim();
+                    let normalizedKey = nameWithoutExt.replace(/[-\s_]/g, '');
+                    rawFilesMap[normalizedKey] = file;
+                }
+            }
+
+            await processAllPhotos();
+            renderAllSelectedPages();
+        });
+
+        photoQuality.addEventListener('change', async function() {
+            if (Object.keys(rawFilesMap).length === 0) return;
+            await processAllPhotos();
+            renderAllSelectedPages();
+        });
+
+        function getSchoolYear() {
+            return (schoolYear.value || '').trim();
+        }
+
+        schoolYear.addEventListener('input', function() {
+            const v = getSchoolYear();
+            document.querySelectorAll('.school-year').forEach(el => { el.innerText = v; });
+        });
+
+        // 6. 渲染所有已勾選的分組 A4 頁面 (WYSIWYG)
+        function renderAllSelectedPages() {
+            printContainer.innerHTML = '';
+            missingReportPanel.classList.add('hidden');
+
+            if (selectedGroupKeys.size === 0) {
+                printContainer.appendChild(emptyState);
+                printBtn.disabled = true;
+                return;
+            }
+
+            let allRenderedStudents = [];
+
+            // 依順序逐個分組生成獨立的 A4 分頁
+            selectedGroupKeys.forEach(key => {
+                const parts = key.split(':::');
+                const grade = parts[0];
+                const subject = parts[1];
+                const groupName = parts[2];
+
+                const groupStudents = subjectGroupsRegistry[grade]?.[subject]?.groups?.[groupName] || [];
+                
+                // 排序：先按原班別排序，再按原班班號排序 (如 1A 01, 1A 05, 1C 02...)
+                groupStudents.sort((a, b) => {
+                    if (a.class === b.class) return a.num - b.num;
+                    return a.class.localeCompare(b.class);
+                });
+
+                allRenderedStudents.push(...groupStudents);
+                renderPagesForGroup(grade, subject, groupName, groupStudents);
+            });
+
+            generateMissingReport(allRenderedStudents);
+            printBtn.disabled = false;
+        }
+
+        // 渲染單一科組的 A4 畫布 (一頁 20 人)
+        function renderPagesForGroup(grade, subject, groupName, students) {
+            if (students.length === 0) return;
+
+            const totalPages = Math.ceil(students.length / STUDENTS_PER_PAGE);
+
+            for (let i = 0; i < totalPages; i++) {
+                const pageStudents = students.slice(i * STUDENTS_PER_PAGE, (i + 1) * STUDENTS_PER_PAGE);
+
+                const pageDiv = document.createElement('div');
+                pageDiv.className = 'a4-page';
+
+                // 頁首
+                const header = document.createElement('div');
+                header.className = 'page-header';
+
+                // 校徽
+                const logo = document.createElement('img');
+                logo.className = 'school-logo';
+                logo.src = SCHOOL_LOGO;
+                logo.alt = '校徽';
+                header.appendChild(logo);
+
+                // 置中校名與學年
+                const mid = document.createElement('div');
+                mid.className = 'hdr-mid';
+                const nameEl = document.createElement('div');
+                nameEl.className = 'school-name';
+                nameEl.innerText = SCHOOL_NAME;
+                mid.appendChild(nameEl);
+
+                const yearEl = document.createElement('div');
+                yearEl.className = 'school-year';
+                yearEl.innerText = getSchoolYear();
+                mid.appendChild(yearEl);
+                header.appendChild(mid);
+
+                // 右側：科目 + 分組名稱 + 頁碼
+                const titleBox = document.createElement('div');
+                titleBox.className = 'sheet-title-box';
+
+                const subBadge = document.createElement('div');
+                subBadge.className = 'subject-badge-title';
+                subBadge.innerText = `${grade} · ${subject}`;
+                titleBox.appendChild(subBadge);
+
+                const grpTitle = document.createElement('div');
+                grpTitle.className = 'group-name-title';
+                grpTitle.innerText = `【 ${groupName} 組 】學生相片表`;
+                titleBox.appendChild(grpTitle);
+
+                const pageInfo = document.createElement('div');
+                pageInfo.className = 'page-info-title';
+                pageInfo.innerText = `(共 ${students.length} 人 · P.${i + 1} / ${totalPages})`;
+                titleBox.appendChild(pageInfo);
+
+                header.appendChild(titleBox);
+                pageDiv.appendChild(header);
+
+                // 4x5 學生網格
+                const grid = document.createElement('div');
+                grid.className = 'student-grid';
+
+                pageStudents.forEach(student => {
+                    const card = document.createElement('div');
+                    card.className = 'student-card';
+
+                    // 相片
+                    const photoArea = document.createElement('div');
+                    photoArea.className = 'photo-area';
+                    const img = document.createElement('img');
+                    
+                    if (imageFilesMap[student.id]) {
+                        img.src = imageFilesMap[student.id];
+                    } else {
+                        img.src = noPhotoSvg;
+                        card.classList.add('bg-red-50');
+                    }
+                    photoArea.appendChild(img);
+
+                    // 學生資訊 (課堂版重點突出原班學號，例如 1A 01)
+                    const textArea = document.createElement('div');
+                    textArea.className = 'text-area';
+                    textArea.innerHTML = `
+                        <div><span class="st-class-origin">${student.class} ${student.numPadded}</span></div>
+                        <div class="st-cn">${student.cn}</div>
+                        <div class="st-en" title="${student.en}">${student.en || '&nbsp;'}</div>
+                    `;
+
+                    card.appendChild(photoArea);
+                    card.appendChild(textArea);
+                    grid.appendChild(card);
+                });
+
+                // 補齊 20 格留白
+                const emptySlotsCount = STUDENTS_PER_PAGE - pageStudents.length;
+                for (let j = 0; j < emptySlotsCount; j++) {
+                    const emptyCard = document.createElement('div');
+                    emptyCard.className = 'student-card empty-slot';
+                    grid.appendChild(emptyCard);
+                }
+
+                pageDiv.appendChild(grid);
+                printContainer.appendChild(pageDiv);
+            }
+        }
+
+        // 7. 缺失相片報告
+        function generateMissingReport(studentsToCheck) {
+            missingReportList.innerHTML = '';
+            const missingMap = new Map();
+
+            studentsToCheck.forEach(student => {
+                if (!imageFilesMap[student.id] && !missingMap.has(student.id)) {
+                    missingMap.set(student.id, student);
+                }
+            });
+
+            if (missingMap.size > 0) {
+                missingReportSummary.innerText = `在所選分組的名單中，共有 ${missingMap.size} 位學生未提供相片。`;
+                
+                missingMap.forEach(s => {
+                    const li = document.createElement('li');
+                    li.innerHTML = `<strong>${s.class} (${s.numPadded}號)</strong> - ${s.cn} (${s.en})`;
+                    missingReportList.appendChild(li);
+                });
+                
+                missingReportPanel.classList.remove('hidden');
+            }
+        }
+    </script>
+</body>
+</html>
